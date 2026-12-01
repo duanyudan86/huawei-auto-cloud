@@ -471,6 +471,18 @@ SPECS: tuple[VehicleSpec, ...] = (
         supports_location=True,
     ),
     VehicleSpec(
+        key="luxeed_r7_reev",
+        enterprise_code="CHERY",
+        project_code="EHY-REEV",
+        sensors=SERES_COMMON_SENSORS,
+        controls=frozenset({
+            VehicleControl.AIR_CONDITIONER,
+            VehicleControl.SENTRY_MODE,
+            VehicleControl.DEPARTURE_PLAN,
+        }),
+        supports_location=True,
+    ),
+    VehicleSpec(
         key="luxeed_r7_2024_ev",
         enterprise_code="CHERY",
         project_code="EHY",
