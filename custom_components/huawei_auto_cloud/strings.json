@@ -137,6 +137,36 @@
                 "name": "Sentry mode"
             }
         },
+        "select": {
+            "seat_heat_driver": {
+                "name": "Driver seat heating",
+                "state": {"off": "Off", "low": "Low", "medium": "Medium", "high": "High"}
+            },
+            "seat_heat_passenger": {
+                "name": "Passenger seat heating",
+                "state": {"off": "Off", "low": "Low", "medium": "Medium", "high": "High"}
+            },
+            "seat_heat_rear_left": {
+                "name": "Left rear seat heating",
+                "state": {"off": "Off", "low": "Low", "medium": "Medium", "high": "High"}
+            },
+            "seat_heat_rear_right": {
+                "name": "Right rear seat heating",
+                "state": {"off": "Off", "low": "Low", "medium": "Medium", "high": "High"}
+            },
+            "seat_heat_rear_center": {
+                "name": "Rear center seat heating",
+                "state": {"off": "Off", "low": "Low", "medium": "Medium", "high": "High"}
+            },
+            "seat_vent_driver": {
+                "name": "Driver seat ventilation",
+                "state": {"off": "Off", "low": "Low", "medium": "Medium", "high": "High"}
+            },
+            "seat_vent_passenger": {
+                "name": "Passenger seat ventilation",
+                "state": {"off": "Off", "low": "Low", "medium": "Medium", "high": "High"}
+            }
+        },
         "climate": {
             "air_conditioner": {
                 "name": "Air conditioner",

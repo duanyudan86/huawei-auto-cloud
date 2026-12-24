@@ -85,6 +85,8 @@ def _common_ivcs_contracts(binding_id: str, evidence: str) -> Mapping[VehicleOpe
         VehicleOperation.DEFROST: contract("hvac.v1", "POST", "/vctrl/v1/controls/hvac", _VEHICLE_CONTROL_HEADERS),
         VehicleOperation.DEPARTURE_PLAN: contract("departure-plan.v1", "POST", "/vctrl/v1/controls/departure-plans/now/0", _VEHICLE_CONTROL_HEADERS),
         VehicleOperation.SENTRY_MODE: contract("sentry.v1", "POST", "/vctrl/v1/controls/sentry", _VEHICLE_CONTROL_HEADERS),
+        VehicleOperation.SEAT_HEAT: contract("seat-control.v1", "POST", "/vctrl/v1/controls/seats", _VEHICLE_CONTROL_HEADERS),
+        VehicleOperation.SEAT_VENT: contract("seat-control.v1", "POST", "/vctrl/v1/controls/seats", _VEHICLE_CONTROL_HEADERS),
     }
 
 
@@ -99,6 +101,8 @@ _NORMAL_IVCS_OPERATIONS = frozenset(
         VehicleOperation.DEFROST,
         VehicleOperation.DEPARTURE_PLAN,
         VehicleOperation.SENTRY_MODE,
+        VehicleOperation.SEAT_HEAT,
+        VehicleOperation.SEAT_VENT,
     }
 )
 

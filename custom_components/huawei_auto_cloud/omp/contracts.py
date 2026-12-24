@@ -25,6 +25,8 @@ class VehicleOperation(StrEnum):
     DEFROST = "defrost"
     DEPARTURE_PLAN = "departure_plan"
     SENTRY_MODE = "sentry_mode"
+    SEAT_HEAT = "seat_heat"
+    SEAT_VENT = "seat_vent"
 
 
 @dataclass(frozen=True)

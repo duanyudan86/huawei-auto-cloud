@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 DOMAIN = "huawei_auto_cloud"
-PLATFORMS: tuple[str, ...] = ("binary_sensor", "sensor", "switch", "climate", "device_tracker")
+PLATFORMS: tuple[str, ...] = ("binary_sensor", "sensor", "switch", "climate", "select", "device_tracker")
 
 CONF_ASSET_KEY = "asset_key"
 CONF_SCAN_INTERVAL = "scan_interval"

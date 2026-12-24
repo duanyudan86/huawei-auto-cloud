@@ -23,13 +23,30 @@ from .omp.contracts import VehicleOperation
 from .omp.enterprises import binding_for_id
 from .polling import connection_state, sections_for_route
 from .routing import RouteRegistry, RouteUnavailable
-from .specs import VehicleControl, VehicleSpec, has_energy_report_sensors, vehicle_spec_for
+from .specs import SeatPosition, VehicleControl, VehicleSpec, has_energy_report_sensors, vehicle_spec_for
 from .storage import PhoneAssetStore, canonical_asset_payload
 from .vehicle_gateway import VehicleCommandError, VehicleGatewayApiError, VehicleGatewayClient
 
 _LOGGER = logging.getLogger(__name__)
 _ENERGY_REPORT_REFRESH_SECONDS = 60 * 60
 _UNCHANGED_COMMAND_CODES = frozenset({302, "302"})
+_SEAT_PAYLOAD_FIELDS = {
+    SeatPosition.DRIVER: ("masterMode", "masterLevel"),
+    SeatPosition.PASSENGER: ("copilotMode", "copilotLevel"),
+    SeatPosition.REAR_LEFT: ("leftBackMode", "leftBackLevel"),
+    SeatPosition.REAR_RIGHT: ("rightBackMode", "rightBackLevel"),
+    SeatPosition.REAR_CENTER: ("midBackMode", "midBackLevel"),
+}
+
+
+def _seat_payload(position: SeatPosition, *, mode: int, level: int) -> dict[str, int]:
+    if level not in {0, 1, 2, 3}:
+        raise ValueError("seat level must be 0-3")
+    mode_key, level_key = _SEAT_PAYLOAD_FIELDS[position]
+    payload = {mode_key: 0 if level == 0 else mode}
+    if level:
+        payload[level_key] = level
+    return payload
 
 
 class HuaweiAutoCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
@@ -230,12 +247,38 @@ class HuaweiAutoCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]
         self._require_control(route_id, VehicleControl.AIR_CONDITIONER)
         await self._async_command(route_id, VehicleOperation.DEFROST, {"enabled": str(enabled).lower()})
 
+    async def async_control_seat_heat(self, route_id: str, position: SeatPosition, *, level: int) -> None:
+        self._require_seat_control(route_id, VehicleControl.SEAT_HEAT, position)
+        await self._async_command(route_id, VehicleOperation.SEAT_HEAT, payload=_seat_payload(position, mode=1, level=level))
+
+    async def async_control_seat_vent(self, route_id: str, position: SeatPosition, *, level: int) -> None:
+        self._require_seat_control(route_id, VehicleControl.SEAT_VENT, position)
+        await self._async_command(route_id, VehicleOperation.SEAT_VENT, payload=_seat_payload(position, mode=2, level=level))
+
     def _require_control(self, route_id: str, control: VehicleControl) -> None:
         spec = self.vehicle_specs.get(route_id)
         if spec is None or not spec.supports(control) or not self.is_route_controllable(route_id):
             raise RouteUnavailable(f"route does not support {control.value}")
 
-    async def _async_command(self, route_id: str, operation: VehicleOperation, query: Mapping[str, str]) -> None:
+    def _require_seat_control(self, route_id: str, control: VehicleControl, position: SeatPosition) -> None:
+        spec = self.vehicle_specs.get(route_id)
+        if spec is None:
+            supported = False
+        elif control is VehicleControl.SEAT_HEAT:
+            supported = spec.supports_seat_heat(position)
+        else:
+            supported = spec.supports_seat_vent(position)
+        if not supported or not self.is_route_controllable(route_id):
+            raise RouteUnavailable(f"route does not support {control.value} for {position.value}")
+
+    async def _async_command(
+        self,
+        route_id: str,
+        operation: VehicleOperation,
+        query: Mapping[str, str] | None = None,
+        *,
+        payload: dict[str, Any] | None = None,
+    ) -> None:
         route = self.routes.get(route_id)
         if route is None:
             raise RouteUnavailable("unknown route")
@@ -248,7 +291,7 @@ class HuaweiAutoCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]
             status = self.registry.request_context(route_id, VehicleOperation.COMMAND_STATUS)
             try:
                 await self.hass.async_add_executor_job(
-                    partial(self.gateway_client.command, context, query=query, command_status_context=status)
+                    partial(self.gateway_client.command, context, query=query, payload=payload, command_status_context=status)
                 )
             except VehicleCommandError as error:
                 if error.result_code not in _UNCHANGED_COMMAND_CODES:

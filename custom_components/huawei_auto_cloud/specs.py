@@ -20,6 +20,18 @@ class VehicleControl(StrEnum):
     AIR_CONDITIONER = "air_conditioner"
     SENTRY_MODE = "sentry_mode"
     DEPARTURE_PLAN = "departure_plan"
+    SEAT_HEAT = "seat_heat"
+    SEAT_VENT = "seat_vent"
+
+
+class SeatPosition(StrEnum):
+    """Seat positions used by the IVCS seat-control request fields."""
+
+    DRIVER = "driver"
+    PASSENGER = "passenger"
+    REAR_LEFT = "rear_left"
+    REAR_RIGHT = "rear_right"
+    REAR_CENTER = "rear_center"
 
 
 class ChargeStatus(StrEnum):
@@ -63,6 +75,8 @@ class VehicleSpec:
     sensors: tuple[SensorSpec, ...]
     controls: frozenset[VehicleControl] = frozenset()
     supports_location: bool = False
+    seat_heat_positions: frozenset[SeatPosition] = frozenset()
+    seat_vent_positions: frozenset[SeatPosition] = frozenset()
 
     def matches(self, vehicle: Vehicle) -> bool:
         return (
@@ -84,6 +98,12 @@ class VehicleSpec:
     @property
     def supports_air_conditioner(self) -> bool:
         return self.supports(VehicleControl.AIR_CONDITIONER)
+
+    def supports_seat_heat(self, position: SeatPosition) -> bool:
+        return self.supports(VehicleControl.SEAT_HEAT) and position in self.seat_heat_positions
+
+    def supports_seat_vent(self, position: SeatPosition) -> bool:
+        return self.supports(VehicleControl.SEAT_VENT) and position in self.seat_vent_positions
 
 
 def _absolute_number(value: Any) -> float | int | None:
@@ -408,8 +428,18 @@ SPECS: tuple[VehicleSpec, ...] = (
         controls=frozenset({
             VehicleControl.AIR_CONDITIONER,
             VehicleControl.SENTRY_MODE,
+            VehicleControl.SEAT_HEAT,
+            VehicleControl.SEAT_VENT,
         }),
         supports_location=True,
+        seat_heat_positions=frozenset({
+            SeatPosition.DRIVER,
+            SeatPosition.PASSENGER,
+            SeatPosition.REAR_LEFT,
+            SeatPosition.REAR_RIGHT,
+            SeatPosition.REAR_CENTER,
+        }),
+        seat_vent_positions=frozenset({SeatPosition.DRIVER, SeatPosition.PASSENGER}),
     ),
     VehicleSpec(
         key="seres_x1ev_24_c",
@@ -571,6 +601,8 @@ def dynamic_sections(spec: VehicleSpec) -> dict[str, int]:
         sections["vehicleStatus"] = 0
     if spec.supports_air_conditioner:
         sections["hvac"] = 0
+    if spec.seat_heat_positions or spec.seat_vent_positions:
+        sections["seat"] = 0
     if spec.supports_location:
         sections["location"] = 0
     return sections
