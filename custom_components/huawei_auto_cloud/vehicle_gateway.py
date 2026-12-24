@@ -89,8 +89,15 @@ class VehicleGatewayClient:
                 path_template=context.contract.path_template,
             ) from error
 
-    def command(self, context: VehicleRequestContext, *, query: Mapping[str, str], command_status_context: VehicleRequestContext) -> None:
-        command_id = self.request(context, query=query)
+    def command(
+        self,
+        context: VehicleRequestContext,
+        *,
+        query: Mapping[str, str] | None = None,
+        payload: JSON | None = None,
+        command_status_context: VehicleRequestContext,
+    ) -> None:
+        command_id = self.request(context, query=query, payload=payload)
         if not isinstance(command_id, str) or not command_id:
             raise VehicleCommandError("vehicle command did not return a command id")
         deadline = time.monotonic() + 20

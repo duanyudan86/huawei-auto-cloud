@@ -137,6 +137,36 @@
         "name": "哨兵模式"
       }
     },
+    "select": {
+      "seat_heat_driver": {
+        "name": "主驾座椅加热",
+        "state": {"off": "关闭", "low": "1 档", "medium": "2 档", "high": "3 档"}
+      },
+      "seat_heat_passenger": {
+        "name": "副驾座椅加热",
+        "state": {"off": "关闭", "low": "1 档", "medium": "2 档", "high": "3 档"}
+      },
+      "seat_heat_rear_left": {
+        "name": "左后座椅加热",
+        "state": {"off": "关闭", "low": "1 档", "medium": "2 档", "high": "3 档"}
+      },
+      "seat_heat_rear_right": {
+        "name": "右后座椅加热",
+        "state": {"off": "关闭", "low": "1 档", "medium": "2 档", "high": "3 档"}
+      },
+      "seat_heat_rear_center": {
+        "name": "后排中间座椅加热",
+        "state": {"off": "关闭", "low": "1 档", "medium": "2 档", "high": "3 档"}
+      },
+      "seat_vent_driver": {
+        "name": "主驾座椅通风",
+        "state": {"off": "关闭", "low": "1 档", "medium": "2 档", "high": "3 档"}
+      },
+      "seat_vent_passenger": {
+        "name": "副驾座椅通风",
+        "state": {"off": "关闭", "low": "1 档", "medium": "2 档", "high": "3 档"}
+      }
+    },
     "climate": {
       "air_conditioner": {
         "name": "空调",
