@@ -4,19 +4,32 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import logging
-from typing import Any, Mapping, TYPE_CHECKING
+from typing import Any, Mapping, Protocol, TYPE_CHECKING
 from urllib.parse import quote
 
-from ..models import VehicleDiscoveryContext, Vehicle, VehicleProfile, vehicle_merge_items, vehicle_resource_manifest
-from ..vehicle_gateway import VehicleGatewayApiError, VehicleGatewayClient
-from .client import OmpApiError
+from ..models import GatewayAccountContext, VehicleDiscoveryContext, Vehicle, VehicleProfile, vehicle_merge_items, vehicle_resource_manifest
+from .client import VehicleGatewayApiError, VehicleGatewayClient
 from .contracts import VehicleOperation
-from .enterprises import DiscoverySource, IvcsBinding
+from .bindings import DiscoverySource, IvcsBinding
 from ..routing import vehicle_authorization
 
 if TYPE_CHECKING:
-    from ..models import AccountSession, VehicleGatewaySession
-    from .client import OmpClient
+    from ..models import VehicleGatewaySession
+
+
+class GatewayDiscoveryRuntime(Protocol):
+    """Provider-owned management discovery hooks used by common IVCS code."""
+
+    def fetch_management_list(self, account: GatewayAccountContext, session: "VehicleGatewaySession") -> Any:
+        ...
+
+    def fetch_management_query(
+        self,
+        vehicle_id: str,
+        account: GatewayAccountContext,
+        session: "VehicleGatewaySession",
+    ) -> Any:
+        ...
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -41,21 +54,15 @@ class VehicleListResult:
 
 def fetch_vehicle_list(
     binding: IvcsBinding,
-    omp_client: "OmpClient",
+    discovery_runtime: GatewayDiscoveryRuntime,
     gateway_client: VehicleGatewayClient,
-    account: "AccountSession",
+    account: GatewayAccountContext,
     session: "VehicleGatewaySession",
 ) -> VehicleListResult:
     """Fetch a vehicle list using the binding's declared discovery source."""
     source = binding.discovery_plan.vehicle_list_source
     if source is DiscoverySource.OMP_MANAGEMENT_LIST:
-        response = omp_client.vehicle_management_list(
-            xid=account.xid,
-            device_id=account.omp_device_id,
-            user_id=account.omp_user_id,
-            enterprise_code=session.enterprise_code,
-            native_device_model=account.native_device_model,
-        )
+        response = discovery_runtime.fetch_management_list(account, session)
         return VehicleListResult(vehicle_merge_items(response), response)
     if source is not DiscoverySource.IVCS_VCAM:
         raise ValueError(f"unsupported vehicle-list source for {binding.binding_id}")
@@ -70,9 +77,9 @@ def fetch_vehicle_list(
 
 def fetch_profiles(
     binding: IvcsBinding,
-    omp_client: "OmpClient",
+    discovery_runtime: GatewayDiscoveryRuntime,
     gateway_client: VehicleGatewayClient,
-    account: "AccountSession",
+    account: GatewayAccountContext,
     session: "VehicleGatewaySession",
     vehicle_items: list[dict[str, Any]],
     *,
@@ -81,27 +88,21 @@ def fetch_profiles(
     """Read profiles using the binding's declared discovery source."""
     source = binding.discovery_plan.vehicle_profile_source
     if source is DiscoverySource.OMP_MANAGEMENT_LIST:
-        return _fetch_omp_management_profiles(omp_client, account, session, list_response)
+        return _fetch_omp_management_profiles(discovery_runtime, account, session, list_response)
     if source is DiscoverySource.IVCS_VEHICLE_INFO:
-        return _fetch_gateway_profiles(binding, omp_client, gateway_client, account, session, vehicle_items)
+        return _fetch_gateway_profiles(binding, discovery_runtime, gateway_client, account, session, vehicle_items)
     raise ValueError(f"unsupported vehicle-profile source for {binding.binding_id}")
 
 
 def _fetch_omp_management_profiles(
-    client: OmpClient,
-    account: "AccountSession",
+    discovery_runtime: GatewayDiscoveryRuntime,
+    account: GatewayAccountContext,
     session: "VehicleGatewaySession",
     list_response: Any | None = None,
 ) -> ProfileFetchResult:
     response = list_response
     if response is None:
-        response = client.vehicle_management_list(
-            xid=account.xid,
-            device_id=account.omp_device_id,
-            user_id=account.omp_user_id,
-            enterprise_code=session.enterprise_code,
-            native_device_model=account.native_device_model,
-        )
+        response = discovery_runtime.fetch_management_list(account, session)
     profiles: dict[str, dict[str, Any]] = {}
     resource_manifests: dict[str, dict[str, str | None]] = {}
     for item in vehicle_merge_items(response):
@@ -115,9 +116,9 @@ def _fetch_omp_management_profiles(
 
 def _fetch_gateway_profiles(
     binding: IvcsBinding,
-    omp_client: OmpClient,
+    discovery_runtime: GatewayDiscoveryRuntime,
     client: VehicleGatewayClient,
-    account: "AccountSession",
+    account: GatewayAccountContext,
     session: "VehicleGatewaySession",
     vehicle_items: list[dict[str, Any]],
 ) -> ProfileFetchResult:
@@ -152,22 +153,18 @@ def _fetch_gateway_profiles(
             if profile is not None:
                 profiles[vehicle_id] = profile
 
+        management_query = getattr(discovery_runtime, "fetch_management_query", None)
+        if not callable(management_query):
+            continue
         try:
-            response = omp_client.vehicle_management_query(
-                vehicle_id=vehicle_id,
-                xid=account.xid,
-                device_id=account.omp_device_id,
-                user_id=account.omp_user_id,
-                enterprise_code=session.enterprise_code,
-                native_device_model=account.native_device_model,
-            )
-        except (OmpApiError, OSError) as error:
-            response = error.response if isinstance(error, OmpApiError) else None
+            response = management_query(vehicle_id, account, session)
+        except Exception as error:
+            response = getattr(error, "response", None)
             _LOGGER.warning(
-                "Huawei Auto Cloud vehicle management query failed: "
-                "binding=%s method=POST path=/xcar/omp/xbs/vehicle/management/query status=%s code=%s msg=%s error=%s",
+                "IVCS provider management vehicle query failed: "
+                "binding=%s status=%s code=%s msg=%s error=%s",
                 binding.binding_id,
-                error.status if isinstance(error, OmpApiError) else None,
+                getattr(error, "status", None),
                 response.get("code") if isinstance(response, Mapping) else None,
                 response.get("msg") if isinstance(response, Mapping) else None,
                 type(error).__name__,
@@ -181,7 +178,7 @@ def _fetch_gateway_profiles(
 
 def _gateway_discovery_context(
     binding: IvcsBinding,
-    account: "AccountSession",
+    account: GatewayAccountContext,
     session: "VehicleGatewaySession",
     operation: VehicleOperation,
 ) -> VehicleDiscoveryContext:
@@ -195,6 +192,7 @@ def _gateway_discovery_context(
         session_id=session.session_id,
         session_generation=session.generation,
         contract=binding.contract(operation),
+        header_profile=binding.header_profile,
     )
 
 

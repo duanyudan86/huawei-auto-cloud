@@ -3,26 +3,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Protocol
 
 from .const import DOMAIN
-from .omp.contracts import CredentialPurpose, VehicleRequestContract
+from .gateway.contracts import CredentialPurpose, VehicleRequestContract
+from .gateway.headers import HUAWEI_IVCS_HEADER_PROFILE, HeaderProfile
 
 
-@dataclass(frozen=True)
-class AccountSession:
-    """OMP account credentials shared by all vehicle gateway scopes."""
+class GatewayAccountContext(Protocol):
+    """Minimum account context required by the provider-neutral gateway."""
 
     account_generation: int
-    access_token: str
-    refresh_token: str
-    xid: str
-    omp_user_id: str
-    omp_device_id: str
     ivcs_device_id: str
-    native_device_model: str
-    session_context: str
 
 
 @dataclass(frozen=True)
@@ -34,7 +26,7 @@ class VehicleGatewaySession:
     enterprise_code: str
     authorization: str
     generation: int
-    expires_at: datetime | None = None
+    expires_at: int | float | None = None
 
 
 @dataclass(frozen=True)
@@ -64,6 +56,7 @@ class VehicleRequestContext:
     session_id: str
     session_generation: int
     contract: VehicleRequestContract
+    header_profile: "HeaderProfile" = HUAWEI_IVCS_HEADER_PROFILE
 
     def require(self, purpose: CredentialPurpose) -> None:
         if self.contract.credential_purpose != purpose:
@@ -85,6 +78,7 @@ class VehicleDiscoveryContext:
     session_id: str
     session_generation: int
     contract: VehicleRequestContract
+    header_profile: "HeaderProfile" = HUAWEI_IVCS_HEADER_PROFILE
 
     def require(self, purpose: CredentialPurpose) -> None:
         if self.contract.credential_purpose != purpose or not self.authorization:

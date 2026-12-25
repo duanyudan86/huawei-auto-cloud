@@ -8,7 +8,7 @@ from typing import Any, Callable, Mapping
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from ..const import (
+from ...const import (
     DEFAULT_DEVICE_MODEL,
     DEFAULT_NATIVE_DEVICE_MODEL,
     DEFAULT_OMP_CLIENT_TYPE,
@@ -16,11 +16,12 @@ from ..const import (
     DEFAULT_USER_AGENT,
     OMP_BASE_ORIGIN,
 )
+from ..base import ProviderApiError
 
 JSON = dict[str, Any]
 Transport = Callable[[str, str, dict[str, str], bytes | None, float], tuple[int, dict[str, str], bytes]]
 
-class OmpApiError(RuntimeError):
+class OmpApiError(ProviderApiError):
     def __init__(self, status: int, response: Any, *, response_headers: Mapping[str, str] | None = None) -> None:
         super().__init__(f"Huawei Auto Cloud request failed with HTTP {status}")
         self.status = status

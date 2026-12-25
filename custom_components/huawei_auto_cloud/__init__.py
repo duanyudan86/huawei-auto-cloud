@@ -17,7 +17,7 @@ except ModuleNotFoundError:
 from .const import CONF_ASSET_KEY, DOMAIN, PLATFORMS
 from .models import resource_manifests_from_profile_responses, vehicle_device_info
 from .resources import VehicleResourceError, cache_vehicle_resources, extract_car_image, remove_vehicle_resources, resource_cache_needs_recovery
-from .storage import IdentityStore, PhoneAssetStore
+from .account_asset_store import AccountAssetStore, IdentityStore
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -32,8 +32,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     asset_key = entry.data.get(CONF_ASSET_KEY)
     if not isinstance(asset_key, str) or not asset_key:
         raise ValueError("Huawei Auto Cloud entry is missing its phone-named asset key")
-    await IdentityStore(hass).async_get_or_create(asset_key)
-    store = PhoneAssetStore(hass, asset_key)
+    await IdentityStore(hass).async_get_or_create(asset_key, "huawei_omp")
+    store = AccountAssetStore(hass, asset_key, "huawei_omp")
     revision, payload = await store.async_load()
     if not payload:
         raise ConfigEntryAuthFailed("Huawei Auto Cloud account asset is missing; reauthenticate")
@@ -64,10 +64,10 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     asset_key = entry.data.get(CONF_ASSET_KEY)
     if not isinstance(asset_key, str) or not asset_key:
         return
-    # PhoneAssetStore deliberately keeps diagnostic fields in plain JSON and
+    # AccountAssetStore deliberately keeps diagnostic fields in plain JSON and
     # does not need the identity key to remove them. Do not create a new device
     # identity merely because a user is deleting an entry after corruption.
-    await PhoneAssetStore(hass, asset_key).async_remove()
+    await AccountAssetStore(hass, asset_key, "huawei_omp").async_remove()
     await hass.async_add_executor_job(
         remove_vehicle_resources,
         hass.config.path(".storage", DOMAIN, "resources"),
@@ -82,7 +82,7 @@ async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> Non
 async def _async_recover_vehicle_resources(
     hass: HomeAssistant,
     asset_key: str,
-    store: PhoneAssetStore,
+    store: AccountAssetStore,
     revision: int,
     payload: dict,
     coordinator: HuaweiAutoCloudCoordinator,

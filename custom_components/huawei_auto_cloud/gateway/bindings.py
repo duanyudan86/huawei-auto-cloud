@@ -11,6 +11,7 @@ from enum import StrEnum
 from typing import Mapping
 
 from .contracts import CredentialPurpose, VehicleOperation, VehicleRequestContract
+from .headers import HUAWEI_IVCS_HEADER_PROFILE, HeaderProfile
 
 class DiscoverySource(StrEnum):
     """A reviewed source for one part of vehicle discovery."""
@@ -55,11 +56,18 @@ class IvcsBinding(_BindingBehavior):
 
     binding_id: str
     enterprise_code: str
-    omp_enterprise_code: str
     gateway_origin: str
     contracts: Mapping[VehicleOperation, VehicleRequestContract]
     allowed_spec_ids: frozenset[str]
     discovery_plan: DiscoveryPlan
+    header_profile: HeaderProfile
+
+
+@dataclass(frozen=True)
+class HuaweiOmpBinding(IvcsBinding):
+    """IVCS binding with the extra Huawei OMP enterprise authorization code."""
+
+    omp_enterprise_code: str
 
 _VEHICLE_GATEWAY_HEADERS = frozenset({"Authorization", "X-Nonce", "X-Created", "X-Device-Id"})
 _VEHICLE_CONTROL_HEADERS = _VEHICLE_GATEWAY_HEADERS | {"X-Vehicle-Id"}
@@ -116,16 +124,17 @@ def _binding(
     discovery_plan: DiscoveryPlan,
     evidence: str,
     enabled_operations: frozenset[VehicleOperation] = _NORMAL_IVCS_OPERATIONS,
-) -> IvcsBinding:
+) -> HuaweiOmpBinding:
     contracts = _common_ivcs_contracts(binding_id, evidence)
-    return IvcsBinding(
+    return HuaweiOmpBinding(
         binding_id=binding_id,
         enterprise_code=enterprise_code,
-        omp_enterprise_code=omp_enterprise_code,
         gateway_origin=gateway_origin,
         contracts={operation: contracts[operation] for operation in enabled_operations},
         allowed_spec_ids=allowed_spec_ids,
         discovery_plan=discovery_plan,
+        header_profile=HUAWEI_IVCS_HEADER_PROFILE,
+        omp_enterprise_code=omp_enterprise_code,
     )
 
 
@@ -160,6 +169,12 @@ SAIC_BINDING = _binding(
 BINDINGS: Mapping[str, IvcsBinding] = {
     binding.binding_id: binding
     for binding in (SERES_BINDING, CHERY_BINDING, BAIC_BINDING, JAC_BINDING, SAIC_BINDING)
+}
+
+OMP_BINDINGS: Mapping[str, HuaweiOmpBinding] = {
+    binding_id: binding
+    for binding_id, binding in BINDINGS.items()
+    if isinstance(binding, HuaweiOmpBinding)
 }
 
 

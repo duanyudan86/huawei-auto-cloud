@@ -14,8 +14,9 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 
 from .auth import P256KeyPair, b64url
-from .omp.client import _urllib_transport
-from .const import HUAWEI_AUTO_CLIENT_ID, DEFAULT_DEVICE_MODEL, DEFAULT_NATIVE_DEVICE_MODEL, DEFAULT_PACKAGE_NAME
+from .client import _urllib_transport
+from ..base import ProviderAuthError
+from ...const import HUAWEI_AUTO_CLIENT_ID, DEFAULT_DEVICE_MODEL, DEFAULT_NATIVE_DEVICE_MODEL, DEFAULT_PACKAGE_NAME
 
 Transport = Callable[[str, str, dict[str, str], bytes | None, float], tuple[int, dict[str, str], bytes]]
 
@@ -38,7 +39,7 @@ HUAWEI_OAUTH_SCOPE = (
 )
 
 
-class HuaweiAuthError(RuntimeError):
+class HuaweiAuthError(ProviderAuthError):
     def __init__(self, action: str, response: Any) -> None:
         safe_response = _safe_response(response)
         super().__init__(f"Huawei {action} failed: {_safe_summary(safe_response)}")

@@ -12,19 +12,16 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.core import callback
 
-from .auth import P256KeyPair, extract_credentials, session_key_status
 from .const import CONF_ASSET_KEY, CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL_SECONDS, DISCOVERED_VEHICLE_SPEC_ID, DOMAIN, FIRMWARE_REFRESH_SECONDS, MIN_SCAN_INTERVAL_SECONDS, UNROUTABLE_BINDING_ID, UNROUTABLE_ENTERPRISE_CODE, UNROUTABLE_SESSION_ID, UNROUTABLE_VEHICLE_ID, scan_interval_seconds
-from .huawei_auth import HuaweiAuthError, HuaweiIosAuthClient
-from .models import AccountSession, Vehicle, VehicleProfile, VehicleRoute, firmware_sw_version, vehicle_resource_manifest
-from .omp.auth import OmpAuthorizationError, create_vehicle_gateway_sessions, has_unroutable_vehicle_authorization, refresh_vehicle_gateway_sessions, vehicle_authorization_bindings
-from .omp.client import OmpApiError, OmpClient, safe_response_shape
-from .omp.contracts import VehicleOperation
-from .omp.discovery import fetch_profiles, fetch_vehicle_list
-from .omp.enterprises import DiscoverySource, binding_for_id
+from .models import Vehicle, VehicleProfile, VehicleRoute, firmware_sw_version, vehicle_resource_manifest
+from .providers.base import ProviderApiError, ProviderAuthError, ProviderAuthorizationError
+from .providers.registry import create_provider
+from .gateway.contracts import VehicleOperation
+from .gateway.bindings import DiscoverySource, binding_for_id
 from .routing import RouteRegistry, RouteUnavailable
 from .specs import vehicle_spec_for
-from .storage import IdentityStore, PhoneAssetStore, encrypt_password
-from .vehicle_gateway import VehicleGatewayApiError, VehicleGatewayClient
+from .account_asset_store import AccountAssetStore, IdentityStore, encrypt_password
+from .gateway.client import VehicleGatewayApiError, VehicleGatewayClient
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -37,7 +34,7 @@ class HuaweiAutoCloudConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._password: str | None = None
         self._identity: dict[str, Any] | None = None
         self._identity_store: IdentityStore | None = None
-        self._huawei_client: HuaweiIosAuthClient | None = None
+        self._provider = create_provider("huawei_omp")
         self._reauth_entry: Any | None = None
         self._asset_revision: int = 0
         self._existing_asset: dict[str, Any] | None = None
@@ -51,13 +48,13 @@ class HuaweiAutoCloudConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 self._phone, self._password = phone, password
                 if self._reauth_entry is None:
                     self._identity_store = IdentityStore(self.hass)
-                    self._identity = await self._identity_store.async_get_or_create(phone)
+                    self._identity = await self._identity_store.async_get_or_create(phone, "huawei_omp")
                     await self.async_set_unique_id(phone)
                     self._abort_if_unique_id_configured()
                 try:
                     await self.hass.async_add_executor_job(self._request_sms)
                     return self.async_show_form(step_id="sms", data_schema=vol.Schema({vol.Required("sms_code"): str}), errors={})
-                except HuaweiAuthError:
+                except ProviderAuthError:
                     errors["base"] = "invalid_auth"
                 except Exception:
                     _LOGGER.exception("Huawei SMS request failed")
@@ -80,8 +77,8 @@ class HuaweiAutoCloudConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if self._reauth_entry is None or not isinstance(asset_key, str) or not asset_key:
             return self.async_abort(reason="reauth_failed")
         self._identity_store = IdentityStore(self.hass)
-        self._identity = await self._identity_store.async_get_or_create(asset_key)
-        store = PhoneAssetStore(self.hass, asset_key)
+        self._identity = await self._identity_store.async_get_or_create(asset_key, "huawei_omp")
+        store = AccountAssetStore(self.hass, asset_key, "huawei_omp")
         self._asset_revision, self._existing_asset = await store.async_load()
         if not self._existing_asset:
             return self.async_abort(reason="reauth_failed")
@@ -96,7 +93,7 @@ class HuaweiAutoCloudConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         try:
             asset_key, payload = await self.hass.async_add_executor_job(self._login, sms_code)
             assert self._identity is not None
-            store = PhoneAssetStore(self.hass, asset_key)
+            store = AccountAssetStore(self.hass, asset_key, "huawei_omp")
             expected_revision = self._asset_revision if self._reauth_entry is not None else 0
             if not await store.async_save_if_revision(expected_revision, expected_revision + 1, payload):
                 if self._reauth_entry is not None:
@@ -115,9 +112,9 @@ class HuaweiAutoCloudConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 data={CONF_ASSET_KEY: asset_key},
                 options={CONF_SCAN_INTERVAL: DEFAULT_SCAN_INTERVAL_SECONDS},
             )
-        except HuaweiAuthError:
+        except ProviderAuthError:
             return self.async_show_form(step_id="user", data_schema=_login_schema(), errors={"base": "invalid_auth"})
-        except OmpApiError as error:
+        except ProviderApiError as error:
             _LOGGER.warning(
                 "Huawei Auto Cloud OMP login request failed: status=%s response=%s redirect=%s",
                 error.status,
@@ -147,58 +144,57 @@ class HuaweiAutoCloudConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     def _request_sms(self) -> None:
         if not self._identity or not self._phone:
             raise RuntimeError("login state is incomplete")
-        self._huawei_client = HuaweiIosAuthClient(
-            device_id=str(self._identity["device_id"]),
-            device_model=str(self._identity["device_model"]),
-            native_device_model=str(self._identity["native_device_model"]),
-        )
-        self._huawei_client.request_sms(self._phone)
+        self._provider.request_sms(phone=self._phone, identity=self._identity)
 
     def _login(self, sms_code: str) -> tuple[str, dict[str, Any]]:
         if not self._identity or self._phone is None or self._password is None:
             raise RuntimeError("login state is incomplete")
         identity = self._identity
-        huawei = self._huawei_client or HuaweiIosAuthClient(device_id=str(identity["device_id"]))
-        login = huawei.login_with_sms_password(self._phone, sms_code, self._password)
-        service_token = login.get("TGC")
-        if not service_token:
-            raise ValueError("Huawei login did not return a service token")
-        st_auth = huawei.st_auth(service_token)
-        huawei_user_id = login.get("userID") or (st_auth.get("userID") if isinstance(st_auth, dict) else None)
-        if not huawei_user_id:
-            raise ValueError("Huawei login did not return a user identity")
-        known_user = identity.get("huawei_user_id")
-        if known_user and str(known_user) != str(huawei_user_id):
-            raise ValueError("Huawei account does not match this integration identity")
-        identity["huawei_user_id"] = str(huawei_user_id)
-        pair = P256KeyPair.from_storage(identity) or P256KeyPair.generate()
-        huawei.set_asym_public_key(str(huawei_user_id), service_token, pair)
-        identity.update(pair.as_storage())
-
-        client = OmpClient()
-        gateway_client = VehicleGatewayClient()
+        prepared = self._provider.prepare_login(
+            phone=self._phone,
+            password=self._password,
+            sms_code=sms_code,
+            identity=identity,
+        )
+        login = prepared["login"]
+        st_auth = prepared["st_auth"]
+        service_token = prepared["service_token"]
+        huawei_user_id = prepared["user_id"]
+        huawei = prepared["auth_client"]
+        provider = self._provider
+        gateway_client = provider.gateway_client
         auth_code = huawei.silent_token(service_token)
-        user_response = client.user_auth(auth_code, device_id=str(identity["omp_device_id"]), device_model=str(identity["device_model"]), native_device_model=str(identity["native_device_model"]))
-        if session_key_status(user_response) == "1":
-            untrusted = extract_credentials(user_response)
+        user_response = provider.user_auth(
+            auth_code=auth_code,
+            device_id=str(identity["omp_device_id"]),
+            device_model=str(identity["device_model"]),
+            native_device_model=str(identity["native_device_model"]),
+        )
+        if provider.session_key_status(user_response) == "1":
+            untrusted = provider.credentials(user_response)
             untrusted_user = untrusted.get("user_info")
             untrusted_user_id = untrusted_user.get("userId") if isinstance(untrusted_user, dict) else None
             untrusted_xid = untrusted.get("xid")
             if isinstance(untrusted_user_id, str) and untrusted_user_id and isinstance(untrusted_xid, str) and untrusted_xid:
-                client.force_login(
+                provider.force_login(
                     xid=untrusted_xid,
                     device_id=str(identity["omp_device_id"]),
                     user_id=untrusted_user_id,
                     native_device_model=str(identity["native_device_model"]),
                 )
-                user_response = client.user_auth(auth_code, device_id=str(identity["omp_device_id"]), device_model=str(identity["device_model"]), native_device_model=str(identity["native_device_model"]))
-        credentials = extract_credentials(user_response)
+                user_response = provider.user_auth(
+                    auth_code=auth_code,
+                    device_id=str(identity["omp_device_id"]),
+                    device_model=str(identity["device_model"]),
+                    native_device_model=str(identity["native_device_model"]),
+                )
+        credentials = provider.credentials(user_response)
         required = (credentials.get("access_token"), credentials.get("refresh_token"), credentials.get("xid"))
         if not all(isinstance(value, str) and value for value in required):
             _LOGGER.warning(
                 "Huawei Auto Cloud OMP user_auth returned an incomplete session: "
                 "shape=%s has_access_token=%s has_refresh_token=%s has_xid=%s",
-                safe_response_shape(user_response),
+                provider.safe_response_shape(user_response),
                 isinstance(credentials.get("access_token"), str) and bool(credentials["access_token"]),
                 isinstance(credentials.get("refresh_token"), str) and bool(credentials["refresh_token"]),
                 isinstance(credentials.get("xid"), str) and bool(credentials["xid"]),
@@ -206,31 +202,15 @@ class HuaweiAutoCloudConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             raise ValueError("OMP login did not return a complete account session")
         user_info = credentials.get("user_info")
         omp_user_id = user_info.get("userId") if isinstance(user_info, dict) else huawei_user_id
-        account = AccountSession(
-            account_generation=1,
-            access_token=str(credentials["access_token"]),
-            refresh_token=str(credentials["refresh_token"]),
-            xid=str(credentials["xid"]),
-            omp_user_id=str(omp_user_id),
-            omp_device_id=str(identity["omp_device_id"]),
-            ivcs_device_id=str(identity["ivcs_device_id"]),
-            native_device_model=str(identity["native_device_model"]),
-            session_context="",
-        )
+        account = provider.create_account_session(credentials, str(omp_user_id), identity)
         vehicle_auth_responses: dict[str, Any] = {}
         sessions_by_binding = {}
         has_unroutable_authorization = False
-        for binding in vehicle_authorization_bindings():
+        for binding in provider.vehicle_authorization_bindings():
             enterprise_code = binding.omp_enterprise_code
             try:
-                response = client.vehicle_auth(
-                    xid=account.xid,
-                    device_id=account.omp_device_id,
-                    user_id=account.omp_user_id,
-                    enterprise_code=enterprise_code,
-                    native_device_model=account.native_device_model,
-                )
-            except OmpApiError as error:
+                response = provider.vehicle_auth(account=account, enterprise_code=enterprise_code)
+            except ProviderApiError as error:
                 _LOGGER.debug(
                     "Huawei Auto Cloud OMP vehicle authorization failed: EC=%s status=%s",
                     enterprise_code or "<default>",
@@ -238,15 +218,15 @@ class HuaweiAutoCloudConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 )
                 continue
             vehicle_auth_responses[enterprise_code or "default"] = response
-            has_unroutable_authorization |= has_unroutable_vehicle_authorization(response)
+            has_unroutable_authorization |= provider.has_unroutable_vehicle_authorization(response)
             try:
-                for session in create_vehicle_gateway_sessions(response).values():
+                for session in provider.create_vehicle_gateway_sessions(response).values():
                     sessions_by_binding[session.binding_id] = session
-            except OmpAuthorizationError:
+            except ProviderAuthorizationError:
                 continue
         sessions = {session.session_id: session for session in sessions_by_binding.values()}
         initial_sessions = sessions
-        sessions, refresh_failures = refresh_vehicle_gateway_sessions(client, account, initial_sessions)
+        sessions, refresh_failures = provider.refresh_vehicle_gateway_sessions(account, initial_sessions)
         for session_id, error_name in refresh_failures.items():
             _LOGGER.warning(
                 "Huawei Auto Cloud gateway binding refresh failed: binding=%s error=%s",
@@ -260,12 +240,10 @@ class HuaweiAutoCloudConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         for session_id, session in sessions.items():
             try:
                 binding = binding_for_id(session.binding_id)
-                list_result = fetch_vehicle_list(binding, client, gateway_client, account, session)
+                list_result = provider.fetch_vehicle_list(binding, account, session)
                 vehicle_items = list_result.items
-                profile_result = fetch_profiles(
+                profile_result = provider.fetch_profiles(
                     binding,
-                    client,
-                    gateway_client,
                     account,
                     session,
                     vehicle_items,
@@ -288,7 +266,7 @@ class HuaweiAutoCloudConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     error.response.get("msg") if isinstance(error.response, dict) else None,
                 )
                 continue
-            except (OmpApiError, OmpAuthorizationError, RouteUnavailable, ValueError) as error:
+            except (ProviderApiError, ProviderAuthorizationError, RouteUnavailable, ValueError) as error:
                 _LOGGER.warning(
                     "Huawei Auto Cloud enterprise discovery failed: binding=%s error=%s",
                     session.binding_id,
@@ -346,7 +324,7 @@ class HuaweiAutoCloudConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             raise ValueError("no vehicles were found")
         routed_session_ids = {route.session_id for route in routes.values() if route.session_id in sessions}
         sessions = {session_id: session for session_id, session in sessions.items() if session_id in routed_session_ids}
-        account = AccountSession(**{**asdict(account), "session_context": ""})
+        account = provider.clear_session_context(account)
         route_registry = RouteRegistry(account, routes, sessions)
         firmware_responses = _attach_firmware_versions(gateway_client, route_registry, routes, runtime_vehicles)
         for route_id, vehicle in runtime_vehicles.items():
@@ -370,12 +348,6 @@ class HuaweiAutoCloudConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     },
                 },
             },
-            "omp": {
-                "user_auth_response": user_response,
-                "vehicle_auth_response": vehicle_auth_responses,
-                "session": asdict(account),
-                "cookies": client.omp_cookies,
-            },
             "vehicle_gateway": {
                 "vehicle_list_responses": raw_vehicle_lists,
                 "vehicle_profile_responses": raw_vehicle_profiles,
@@ -396,12 +368,21 @@ class HuaweiAutoCloudConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 },
             },
         }
+        provider.write_asset_state(
+            payload,
+            {
+                "user_auth_response": user_response,
+                "vehicle_auth_response": vehicle_auth_responses,
+                "session": provider.serialize_account_session(account),
+                "cookies": provider.omp_cookies,
+            },
+        )
         asset_key = str(self._phone)
         return asset_key, payload
 
     def _clear_login_state(self, *, preserve_reauth: bool = False) -> None:
         self._phone = self._password = None
-        self._huawei_client = None
+        self._provider = create_provider("huawei_omp")
         if not preserve_reauth:
             self._identity = self._identity_store = None
             self._reauth_entry = None
