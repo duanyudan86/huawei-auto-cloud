@@ -11,7 +11,7 @@ from enum import StrEnum
 from typing import Mapping
 
 from .contracts import CredentialPurpose, VehicleOperation, VehicleRequestContract
-from .headers import HUAWEI_IVCS_HEADER_PROFILE, HeaderProfile
+from .headers import HUAWEI_IVCS_HEADER_PROFILE, QIANKUN_IVCS_HEADER_PROFILE, HeaderProfile
 
 class DiscoverySource(StrEnum):
     """A reviewed source for one part of vehicle discovery."""
@@ -166,9 +166,26 @@ SAIC_BINDING = _binding(
     enabled_operations=_NORMAL_IVCS_OPERATIONS | {VehicleOperation.ENERGY_REPORT, VehicleOperation.FIRMWARE},
 )
 
+SGMW_BINDING = IvcsBinding(
+    binding_id="sgmw_ivcs",
+    enterprise_code="SGMW",
+    gateway_origin="https://api-app.sgmw.icvcs.com",
+    contracts={
+        operation: _common_ivcs_contracts("sgmw_ivcs", "2026-08-qiankun-sgmw")[operation]
+        for operation in (
+            VehicleOperation.VEHICLE_LIST,
+            VehicleOperation.VEHICLE_PROFILE,
+            VehicleOperation.DYNAMIC_INFOS,
+        )
+    },
+    allowed_spec_ids=frozenset({"discovered"}),
+    discovery_plan=_VCAM_DISCOVERY,
+    header_profile=QIANKUN_IVCS_HEADER_PROFILE,
+)
+
 BINDINGS: Mapping[str, IvcsBinding] = {
     binding.binding_id: binding
-    for binding in (SERES_BINDING, CHERY_BINDING, BAIC_BINDING, JAC_BINDING, SAIC_BINDING)
+    for binding in (SERES_BINDING, CHERY_BINDING, BAIC_BINDING, JAC_BINDING, SAIC_BINDING, SGMW_BINDING)
 }
 
 OMP_BINDINGS: Mapping[str, HuaweiOmpBinding] = {

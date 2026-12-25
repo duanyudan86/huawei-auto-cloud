@@ -15,7 +15,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
-from .const import DISCOVERED_VEHICLE_SPEC_ID, FIRMWARE_REFRESH_SECONDS, FIRMWARE_RETRY_SECONDS, DOMAIN, UNROUTABLE_BINDING_ID, UNROUTABLE_SESSION_ID, scan_interval_seconds
+from .const import CONF_PROVIDER_ID, DISCOVERED_VEHICLE_SPEC_ID, FIRMWARE_REFRESH_SECONDS, FIRMWARE_RETRY_SECONDS, DOMAIN, PROVIDER_HUAWEI_OMP, UNROUTABLE_BINDING_ID, UNROUTABLE_SESSION_ID, scan_interval_seconds
 from .models import GatewayAccountContext, Vehicle, VehicleGatewaySession, VehicleRoute
 from .providers.base import ProviderApiError, ProviderAuthorizationError
 from .gateway.contracts import VehicleOperation
@@ -23,7 +23,7 @@ from .gateway.bindings import binding_for_id
 from .polling import connection_state, sections_for_route
 from .routing import RouteRegistry, RouteUnavailable
 from .specs import SeatPosition, VehicleControl, VehicleSpec, has_energy_report_sensors, vehicle_spec_for
-from .account_asset_store import AccountAssetStore, canonical_asset_payload
+from .account_asset_store import AccountAssetStore, canonical_asset_payload, decrypt_password
 from .gateway.client import VehicleCommandError, VehicleGatewayApiError, VehicleGatewayClient
 from .providers.registry import create_provider
 from .providers.base import ProviderRuntime
@@ -51,15 +51,29 @@ def _seat_payload(position: SeatPosition, *, mode: int, level: int) -> dict[str,
 
 
 class HuaweiAutoCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, store: AccountAssetStore, revision: int,
-                 payload: Mapping[str, Any]) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        store: AccountAssetStore,
+        revision: int,
+        payload: Mapping[str, Any],
+        *,
+        credential_key: str | None = None,
+    ) -> None:
         super().__init__(hass, _LOGGER, config_entry=entry, name=DOMAIN, update_interval=timedelta(seconds=scan_interval_seconds(entry.options)))
         self.entry = entry
         self.store = store
         self.revision = revision
-        self.huawei_omp = create_provider("huawei_omp")
+        self._credential_key = credential_key
+        self._password_fallback_exhausted = False
+        provider_id = str(entry.data.get(CONF_PROVIDER_ID, PROVIDER_HUAWEI_OMP))
+        self.huawei_omp = create_provider(provider_id)
         self.account, self.sessions, self.routes, self.vehicles = _load_payload(payload, self.huawei_omp)
-        self.vehicle_specs = {route_id: vehicle_spec_for(self.vehicles[route_id]) for route_id in self.routes}
+        self.vehicle_specs = {
+            route_id: None if self.routes[route_id].spec_id == DISCOVERED_VEHICLE_SPEC_ID else vehicle_spec_for(self.vehicles[route_id])
+            for route_id in self.routes
+        }
         self._asset_payload = canonical_asset_payload(payload)
         runtime = payload.get("runtime")
         self.route_errors = dict(runtime.get("route_errors", {})) if isinstance(runtime, Mapping) and isinstance(runtime.get("route_errors"), dict) else {}
@@ -371,9 +385,37 @@ class HuaweiAutoCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]
             except ProviderApiError as error:
                 if error.status not in {401, 403}:
                     raise
+                if await self._async_try_password_fallback():
+                    return
                 raise ConfigEntryAuthFailed("Huawei Auto Cloud account authentication expired") from error
             except ProviderAuthorizationError as error:
+                if await self._async_try_password_fallback():
+                    return
                 raise ConfigEntryAuthFailed("Huawei Auto Cloud account authentication expired") from error
+            rebuild_sessions = getattr(self.huawei_omp, "rebuild_vehicle_gateway_sessions", None)
+            if callable(rebuild_sessions):
+                refreshed_scopes, _ = await self.hass.async_add_executor_job(
+                    rebuild_sessions,
+                    refreshed_account,
+                    self.sessions,
+                )
+                if not refreshed_scopes and self.sessions:
+                    if await self._async_try_password_fallback():
+                        return
+                    raise ConfigEntryAuthFailed("Huawei Auto Cloud account authentication expired")
+                replacement: dict[str, VehicleGatewaySession] = {}
+                for session_id, old_session in self.sessions.items():
+                    new_session = refreshed_scopes.get(session_id)
+                    if new_session is None:
+                        self._uncontrollable_routes.update(
+                            route_id for route_id, route in self.routes.items() if route.session_id == session_id
+                        )
+                        continue
+                    replacement[session_id] = replace(new_session, session_id=session_id, generation=old_session.generation + 1)
+                self._password_fallback_exhausted = False
+                self.account = refreshed_account
+                self.sessions = replacement
+                return
             discovered_by_binding: dict[str, VehicleGatewaySession] = {}
             for binding in self.huawei_omp.vehicle_authorization_bindings():
                 try:
@@ -410,6 +452,40 @@ class HuaweiAutoCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]
                 replacement[session_id] = replace(new_session, session_id=session_id, generation=old_session.generation + 1)
             self.account = refreshed_account
             self.sessions = replacement
+
+    async def _async_try_password_fallback(self) -> bool:
+        """Attempt one last-resort password relogin before triggering HA reauth."""
+        relogin = getattr(self.huawei_omp, "relogin_with_password", None)
+        if not callable(relogin) or self._password_fallback_exhausted or not self._credential_key:
+            return False
+        account_meta = self._asset_payload.get("account")
+        if not isinstance(account_meta, Mapping):
+            return False
+        phone = account_meta.get("phone")
+        encrypted_password = account_meta.get("encrypted_password")
+        if not isinstance(phone, str) or not phone or not isinstance(encrypted_password, str) or not encrypted_password:
+            return False
+        self._password_fallback_exhausted = True
+        try:
+            password = decrypt_password(encrypted_password, self._credential_key)
+            refreshed_account, refreshed_sessions = await self.hass.async_add_executor_job(
+                partial(
+                    relogin,
+                    self.account,
+                    phone=phone,
+                    password=password,
+                    sessions=self.sessions,
+                )
+            )
+        except Exception:
+            _LOGGER.warning("Huawei Auto Cloud last-resort password fallback failed; requiring reauth", exc_info=True)
+            return False
+        if not refreshed_sessions and self.sessions:
+            return False
+        self._password_fallback_exhausted = False
+        self.account = refreshed_account
+        self.sessions = refreshed_sessions
+        return True
 
     async def _async_commit_runtime_state(self) -> None:
         async with self._commit_lock:
@@ -476,8 +552,10 @@ def _load_payload(payload: Mapping[str, Any], provider: ProviderRuntime) -> tupl
 
 
 def _is_vehicle_gateway_token_failure(error: VehicleGatewayApiError) -> bool:
+    if error.status == 401:
+        return True
     response = error.response
-    return error.status in {401, 404} and (
+    return error.status == 404 and (
         not isinstance(response, Mapping)
         or str(response.get("code")) in {"100011", "100012", "100015", "100002"}
         or any(response.get(key) in {"Token invalid", "Token already been cancelled", "not login"} for key in ("msg", "message"))

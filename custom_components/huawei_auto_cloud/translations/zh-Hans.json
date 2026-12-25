@@ -3,28 +3,37 @@
     "step": {
       "user": {
         "title": "Huawei Auto Cloud 登录",
-        "description": "使用已开通车辆服务的华为账号。首次配置需要短信验证码；集成会在本地保存必要会话和稳定设备标识。建议使用专用 Home Assistant 账号，其他客户端登录可能要求本集成重新认证。",
+        "description": "选择账号类型并登录，建议使用专用或被授权副账号。",
         "data": {
-          "phone": "华为账号手机号",
-          "password": "华为账号密码"
+          "provider_id": "账号类型",
+          "phone": "账号",
+          "password": "密码"
         }
       },
       "sms": {
         "title": "短信验证",
-        "description": "请输入发送到该华为账号手机号的短信验证码。",
+        "description": "请输入短信验证码。",
         "data": {
-          "sms_code": "短信验证码"
+          "sms_code": "验证码"
         }
       }
     },
     "error": {
-      "cannot_connect": "无法连接华为车辆服务，请稍后重试。",
-      "invalid_auth": "华为账号认证失败，请检查手机号、密码和短信验证码。",
+      "cannot_connect": "无法连接车辆服务，请稍后重试。",
+      "invalid_auth": "认证失败，请检查账号、密码和验证码。",
       "no_vehicles": "登录成功，但该账号没有返回受支持车型。"
     },
     "abort": {
       "reauth_successful": "Huawei Auto Cloud 认证已更新。",
       "reauth_failed": "已保存的 Huawei Auto Cloud 账号身份不可用，请删除并重新添加集成。"
+    }
+  },
+  "selector": {
+    "provider_id": {
+      "options": {
+        "huawei_omp": "华为账号",
+        "qiankun": "乾崑账号"
+      }
     }
   },
   "options": {

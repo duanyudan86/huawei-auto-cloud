@@ -9,6 +9,10 @@ PLATFORMS: tuple[str, ...] = ("binary_sensor", "sensor", "switch", "climate", "s
 
 CONF_ASSET_KEY = "asset_key"
 CONF_SCAN_INTERVAL = "scan_interval"
+CONF_PROVIDER_ID = "provider_id"
+
+PROVIDER_HUAWEI_OMP = "huawei_omp"
+PROVIDER_QIANKUN = "qiankun"
 
 DEFAULT_SCAN_INTERVAL_SECONDS = 30
 MIN_SCAN_INTERVAL_SECONDS = 10

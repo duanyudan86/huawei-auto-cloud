@@ -9,6 +9,10 @@ class ProviderAuthError(RuntimeError):
     """Provider credentials were rejected."""
 
 
+class ProviderChallengeRequired(ProviderAuthError):
+    """Provider needs an additional user-entered authentication challenge."""
+
+
 class ProviderApiError(RuntimeError):
     """Provider HTTP/API request failed."""
 
