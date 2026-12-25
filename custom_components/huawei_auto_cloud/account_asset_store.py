@@ -31,15 +31,23 @@ IDENTITY_STORAGE_KEY = f"{DOMAIN}/device_identity.json"
 _FALLBACK_ASSET_LOCKS: dict[str, asyncio.Lock] = {}
 
 
-def asset_storage_key(asset_key: str) -> str:
-    """Return the legacy-style per-account asset filename for local diagnosis."""
+def asset_storage_key(asset_key: str, provider_id: str = "huawei_omp") -> str:
+    """Return a provider-namespaced per-account asset filename."""
+    safe_key = _safe_asset_key(asset_key)
+    filename = safe_key if safe_key.endswith(".json") else f"{safe_key}.json"
+    return f"{DOMAIN}/{_safe_asset_key(provider_id)}/accounts/{filename}"
+
+
+def legacy_asset_storage_key(asset_key: str) -> str:
+    """Return the pre-provider-namespace Huawei asset key for migration reads."""
     safe_key = _safe_asset_key(asset_key)
     filename = safe_key if safe_key.endswith(".json") else f"{safe_key}.json"
     return f"{DOMAIN}/accounts/{filename}"
 
 
-def account_subject_digest(subject: str) -> str:
-    return hashlib.sha256(subject.encode("utf-8")).hexdigest()
+def account_subject_digest(subject: str, provider_id: str | None = None) -> str:
+    value = subject if provider_id is None else f"{provider_id}:{subject}"
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def encrypt_password(password: str, key: str) -> str:
@@ -47,7 +55,12 @@ def encrypt_password(password: str, key: str) -> str:
     return Fernet(key.encode("ascii")).encrypt(password.encode("utf-8")).decode("ascii")
 
 
-class PhoneAssetStore:
+def decrypt_password(value: str, key: str) -> str:
+    """Decrypt a password stored by encrypt_password."""
+    return Fernet(key.encode("ascii")).decrypt(value.encode("ascii")).decode("utf-8")
+
+
+class AccountAssetStore:
     """Phone-named account asset with directly inspectable local diagnostics.
 
     This deliberately matches the legacy integration's local-debugging model:
@@ -57,14 +70,23 @@ class PhoneAssetStore:
     its separate identity file.
     """
 
-    def __init__(self, hass: HomeAssistant, asset_key: str) -> None:
+    def __init__(self, hass: HomeAssistant, asset_key: str, provider_id: str = "huawei_omp") -> None:
         from homeassistant.helpers.storage import Store
 
-        self._store = Store(hass, ASSET_STORAGE_VERSION, asset_storage_key(asset_key))
-        self._lock = _asset_lock(hass, asset_key)
+        self.provider_id = provider_id
+        self.asset_key = asset_key
+        self._store = Store(hass, ASSET_STORAGE_VERSION, asset_storage_key(asset_key, provider_id))
+        self._legacy_store = (
+            Store(hass, ASSET_STORAGE_VERSION, legacy_asset_storage_key(asset_key))
+            if provider_id == "huawei_omp"
+            else None
+        )
+        self._lock = _asset_lock(hass, f"{provider_id}:{asset_key}")
 
     async def async_load(self) -> tuple[int, dict[str, Any]]:
         raw = await self._store.async_load()
+        if not raw and self._legacy_store is not None:
+            raw = await self._legacy_store.async_load()
         if not raw:
             return 0, {}
         revision = raw.get("revision")
@@ -85,6 +107,8 @@ class PhoneAssetStore:
         """Write only when no concurrent config-flow/coordinator write won first."""
         async with self._lock:
             current = await self._store.async_load()
+            if not current and self._legacy_store is not None:
+                current = await self._legacy_store.async_load()
             current_revision = current.get("revision", 0) if isinstance(current, Mapping) else 0
             if current_revision != expected_revision:
                 return False
@@ -94,6 +118,8 @@ class PhoneAssetStore:
     async def async_remove(self) -> None:
         async with self._lock:
             await self._store.async_remove()
+            if self._legacy_store is not None:
+                await self._legacy_store.async_remove()
 
     async def _async_write(self, revision: int, payload: Mapping[str, Any]) -> None:
         await self._store.async_save({"schema_version": ASSET_STORAGE_VERSION, "revision": revision, **dict(payload)})
@@ -112,13 +138,17 @@ class IdentityStore:
 
         self._store = Store(hass, IDENTITY_STORAGE_VERSION, IDENTITY_STORAGE_KEY)
 
-    async def async_get_or_create(self, account_subject: str) -> dict[str, Any]:
-        digest = account_subject_digest(account_subject)
+    async def async_get_or_create(self, account_subject: str, provider_id: str = "huawei_omp") -> dict[str, Any]:
+        digest = account_subject_digest(account_subject, provider_id)
+        legacy_digest = account_subject_digest(account_subject)
         raw = await self._store.async_load()
         accounts = raw.get("accounts", {}) if isinstance(raw, dict) else {}
         stored = accounts.get(digest) if isinstance(accounts, dict) else None
+        if stored is None and provider_id == "huawei_omp" and isinstance(accounts, dict):
+            stored = accounts.get(legacy_digest)
         identity = dict(stored) if isinstance(stored, dict) else _new_identity()
         identity["account_subject_digest"] = digest
+        identity["provider_id"] = provider_id
         _ensure_identity(identity)
         accounts = dict(accounts) if isinstance(accounts, dict) else {}
         accounts[digest] = _stored_identity(identity)
@@ -126,6 +156,7 @@ class IdentityStore:
         return identity
 
     async def async_save(self, identity: Mapping[str, Any]) -> None:
+        provider_id = identity.get("provider_id", "huawei_omp")
         digest = identity.get("account_subject_digest")
         if not isinstance(digest, str) or not digest:
             raise ValueError("identity is not bound to an account")

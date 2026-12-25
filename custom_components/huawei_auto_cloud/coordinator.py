@@ -16,16 +16,17 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .const import DISCOVERED_VEHICLE_SPEC_ID, FIRMWARE_REFRESH_SECONDS, FIRMWARE_RETRY_SECONDS, DOMAIN, UNROUTABLE_BINDING_ID, UNROUTABLE_SESSION_ID, scan_interval_seconds
-from .models import AccountSession, Vehicle, VehicleGatewaySession, VehicleRoute
-from .omp.auth import OmpAuthorizationError, create_vehicle_gateway_sessions, refresh_account_session, refresh_vehicle_gateway_session, refresh_vehicle_gateway_sessions, vehicle_authorization_bindings
-from .omp.client import OmpApiError, OmpClient
-from .omp.contracts import VehicleOperation
-from .omp.enterprises import binding_for_id
+from .models import GatewayAccountContext, Vehicle, VehicleGatewaySession, VehicleRoute
+from .providers.base import ProviderApiError, ProviderAuthorizationError
+from .gateway.contracts import VehicleOperation
+from .gateway.bindings import binding_for_id
 from .polling import connection_state, sections_for_route
 from .routing import RouteRegistry, RouteUnavailable
 from .specs import SeatPosition, VehicleControl, VehicleSpec, has_energy_report_sensors, vehicle_spec_for
-from .storage import PhoneAssetStore, canonical_asset_payload
-from .vehicle_gateway import VehicleCommandError, VehicleGatewayApiError, VehicleGatewayClient
+from .account_asset_store import AccountAssetStore, canonical_asset_payload
+from .gateway.client import VehicleCommandError, VehicleGatewayApiError, VehicleGatewayClient
+from .providers.registry import create_provider
+from .providers.base import ProviderRuntime
 
 _LOGGER = logging.getLogger(__name__)
 _ENERGY_REPORT_REFRESH_SECONDS = 60 * 60
@@ -50,13 +51,14 @@ def _seat_payload(position: SeatPosition, *, mode: int, level: int) -> dict[str,
 
 
 class HuaweiAutoCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, store: PhoneAssetStore, revision: int,
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, store: AccountAssetStore, revision: int,
                  payload: Mapping[str, Any]) -> None:
         super().__init__(hass, _LOGGER, config_entry=entry, name=DOMAIN, update_interval=timedelta(seconds=scan_interval_seconds(entry.options)))
         self.entry = entry
         self.store = store
         self.revision = revision
-        self.account, self.sessions, self.routes, self.vehicles = _load_payload(payload)
+        self.huawei_omp = create_provider("huawei_omp")
+        self.account, self.sessions, self.routes, self.vehicles = _load_payload(payload, self.huawei_omp)
         self.vehicle_specs = {route_id: vehicle_spec_for(self.vehicles[route_id]) for route_id in self.routes}
         self._asset_payload = canonical_asset_payload(payload)
         runtime = payload.get("runtime")
@@ -66,12 +68,11 @@ class HuaweiAutoCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]
         self._uncontrollable_routes = {
             route_id for route_id in disabled_routes if isinstance(route_id, str) and route_id in self.routes
         } if isinstance(disabled_routes, (list, tuple, set)) else set()
-        omp = payload.get("omp")
-        session_data = omp.get("cookies") if isinstance(omp, Mapping) else None
-        self.omp_client = OmpClient()
-        self.gateway_client = VehicleGatewayClient()
+        self.gateway_client = self.huawei_omp.gateway_client
+        provider_state = self.huawei_omp.read_asset_state(payload)
+        session_data = provider_state.get("cookies") if isinstance(provider_state, Mapping) else None
         if isinstance(session_data, Mapping):
-            self.omp_client.set_omp_cookies(session_data)
+            self.huawei_omp.set_omp_cookies(session_data)
         self._commit_lock = asyncio.Lock()
         self._account_refresh_lock = asyncio.Lock()
         self._scope_locks: dict[str, asyncio.Lock] = {}
@@ -114,7 +115,7 @@ class HuaweiAutoCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]
                 result[route_id] = data
                 self._last_data[route_id] = data
                 self.route_errors.pop(route_id, None)
-            except (OmpApiError, VehicleGatewayApiError, OmpAuthorizationError, RouteUnavailable, ValueError) as error:
+            except (ProviderApiError, VehicleGatewayApiError, ProviderAuthorizationError, RouteUnavailable, ValueError) as error:
                 self.route_errors[route_id] = type(error).__name__
                 if isinstance(previous, dict) and previous:
                     result[route_id] = previous
@@ -188,7 +189,7 @@ class HuaweiAutoCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]
 
     async def _async_refresh_firmware_version(self, route_id: str) -> None:
         """Refresh static firmware metadata at most once per online vehicle per day."""
-        from .omp.enterprises import binding_for_id
+        from .gateway.bindings import binding_for_id
 
         if not binding_for_id(self.routes[route_id].binding_id).supports(VehicleOperation.FIRMWARE):
             return
@@ -332,8 +333,12 @@ class HuaweiAutoCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]
                 raise RouteUnavailable("authorization scope is unavailable")
             account_generation = self.account.account_generation
             try:
-                refreshed = await self.hass.async_add_executor_job(refresh_vehicle_gateway_session, self.omp_client, self.account, current)
-            except (OmpApiError, OmpAuthorizationError):
+                refreshed = await self.hass.async_add_executor_job(
+                    self.huawei_omp.refresh_vehicle_gateway_session,
+                    self.account,
+                    current,
+                )
+            except (ProviderApiError, ProviderAuthorizationError):
                 await self._async_refresh_account_and_sessions(account_generation)
                 refreshed = self.sessions.get(session_id)
                 if refreshed is None:
@@ -360,41 +365,36 @@ class HuaweiAutoCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]
                 return
             try:
                 refreshed_account = await self.hass.async_add_executor_job(
-                    refresh_account_session,
-                    self.omp_client,
+                    self.huawei_omp.refresh_account_session,
                     self.account,
                 )
-            except OmpApiError as error:
+            except ProviderApiError as error:
                 if error.status not in {401, 403}:
                     raise
                 raise ConfigEntryAuthFailed("Huawei Auto Cloud account authentication expired") from error
-            except OmpAuthorizationError as error:
+            except ProviderAuthorizationError as error:
                 raise ConfigEntryAuthFailed("Huawei Auto Cloud account authentication expired") from error
             discovered_by_binding: dict[str, VehicleGatewaySession] = {}
-            for binding in vehicle_authorization_bindings():
+            for binding in self.huawei_omp.vehicle_authorization_bindings():
                 try:
                     response = await self.hass.async_add_executor_job(
                         partial(
-                            self.omp_client.vehicle_auth,
-                            xid=refreshed_account.xid,
-                            device_id=refreshed_account.omp_device_id,
-                            user_id=refreshed_account.omp_user_id,
+                            self.huawei_omp.vehicle_auth,
+                            account=refreshed_account,
                             enterprise_code=binding.omp_enterprise_code,
-                            native_device_model=refreshed_account.native_device_model,
                         )
                     )
-                except OmpApiError as error:
+                except ProviderApiError as error:
                     if not binding.omp_enterprise_code and error.status in {401, 403}:
                         raise ConfigEntryAuthFailed("Huawei Auto Cloud account authentication expired") from error
                     continue
                 try:
-                    for session in create_vehicle_gateway_sessions(response).values():
+                    for session in self.huawei_omp.create_vehicle_gateway_sessions(response).values():
                         discovered_by_binding[session.binding_id] = session
-                except OmpAuthorizationError:
+                except ProviderAuthorizationError:
                     continue
             refreshed_scopes, _ = await self.hass.async_add_executor_job(
-                refresh_vehicle_gateway_sessions,
-                self.omp_client,
+                self.huawei_omp.refresh_vehicle_gateway_sessions,
                 refreshed_account,
                 discovered_by_binding,
             )
@@ -414,10 +414,10 @@ class HuaweiAutoCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]
     async def _async_commit_runtime_state(self) -> None:
         async with self._commit_lock:
             payload = canonical_asset_payload(self._asset_payload)
-            omp = dict(payload["omp"])
-            omp["session"] = asdict(self.account)
-            omp["cookies"] = self.omp_client.omp_cookies
-            payload["omp"] = omp
+            provider_state = dict(self.huawei_omp.read_asset_state(payload) or {})
+            provider_state["session"] = self.huawei_omp.serialize_account_session(self.account)
+            provider_state["cookies"] = self.huawei_omp.omp_cookies
+            self.huawei_omp.write_asset_state(payload, provider_state)
             vehicle_gateway = dict(payload.get("vehicle_gateway", {}))
             vehicle_gateway["sessions"] = {session_id: asdict(session) for session_id, session in self.sessions.items()}
             payload["vehicle_gateway"] = vehicle_gateway
@@ -441,17 +441,17 @@ class HuaweiAutoCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]
             self.revision = next_revision
 
 
-def _load_payload(payload: Mapping[str, Any]) -> tuple[AccountSession, dict[str, VehicleGatewaySession], dict[str, VehicleRoute], dict[str, Vehicle]]:
-    omp_raw = payload.get("omp")
+def _load_payload(payload: Mapping[str, Any], provider: ProviderRuntime) -> tuple[GatewayAccountContext, dict[str, VehicleGatewaySession], dict[str, VehicleRoute], dict[str, Vehicle]]:
+    provider_raw = provider.read_asset_state(payload)
     vehicles_raw = payload.get("vehicles")
-    if not isinstance(omp_raw, Mapping) or not isinstance(vehicles_raw, Mapping):
+    if not isinstance(provider_raw, Mapping) or not isinstance(vehicles_raw, Mapping):
         raise ValueError("account asset is incomplete")
-    account_raw = omp_raw.get("session")
+    account_raw = provider_raw.get("session")
     gateway_raw = payload.get("vehicle_gateway")
     sessions_raw = gateway_raw.get("sessions") if isinstance(gateway_raw, Mapping) else None
     if not isinstance(account_raw, Mapping) or not isinstance(sessions_raw, Mapping):
         raise ValueError("account asset is incomplete")
-    account = AccountSession(**dict(account_raw))
+    account = provider.load_account_session(account_raw)
     sessions = {str(session_id): VehicleGatewaySession(**dict(value)) for session_id, value in sessions_raw.items() if isinstance(value, Mapping)}
     routes = {
         str(route_id): VehicleRoute(**dict(value["route"]))

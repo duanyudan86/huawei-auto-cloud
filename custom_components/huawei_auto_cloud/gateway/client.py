@@ -12,12 +12,9 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPSHandler, HTTPRedirectHandler, Request, build_opener
 
-from .const import (
-    DEFAULT_VEHICLE_GATEWAY_CLIENT_VERSION,
-    DEFAULT_USER_AGENT,
-)
-from .models import VehicleDiscoveryContext, VehicleRequestContext
-from .omp.contracts import CredentialPurpose
+from .headers import HUAWEI_IVCS_HEADER_PROFILE, HeaderProfile
+from ..models import VehicleDiscoveryContext, VehicleRequestContext
+from .contracts import CredentialPurpose
 
 JSON = dict[str, Any]
 Transport = Callable[[str, str, dict[str, str], bytes | None, float], tuple[int, dict[str, str], bytes]]
@@ -72,7 +69,12 @@ class VehicleGatewayClient:
         url = f"{context.gateway_origin.rstrip('/')}{path}"
         _validate_fixed_https_origin(url, context.gateway_origin)
         body = None if context.contract.method == "GET" else json.dumps(payload or {}, ensure_ascii=False).encode("utf-8")
-        headers = _vehicle_gateway_headers(context.authorization, context.ivcs_device_id, getattr(context, "vehicle_id", None))
+        headers = _vehicle_gateway_headers(
+            context.authorization,
+            context.ivcs_device_id,
+            getattr(context, "vehicle_id", None),
+            context.header_profile,
+        )
         missing_headers = context.contract.required_header_names - headers.keys()
         if missing_headers:
             raise ValueError(f"request contract is missing required headers: {', '.join(sorted(missing_headers))}")
@@ -120,13 +122,18 @@ class VehicleGatewayClient:
         return response
 
 
-def _vehicle_gateway_headers(authorization: str, device_id: str, vehicle_id: str | None) -> dict[str, str]:
+def _vehicle_gateway_headers(
+    authorization: str,
+    device_id: str,
+    vehicle_id: str | None,
+    profile: HeaderProfile = HUAWEI_IVCS_HEADER_PROFILE,
+) -> dict[str, str]:
     created = datetime.now().astimezone().strftime("%Y%m%d%H%M%S%f")[:-3]
     headers = {
         "Authorization": authorization, "X-Nonce": str(uuid.uuid4()).upper(), "X-Created": created,
-        "X-App-Id": "0", "X-Client-Model": "iPhone", "X-Client-Language": "zh-Hans", "X-Client-Type": "2",
-        "X-Client-Version": DEFAULT_VEHICLE_GATEWAY_CLIENT_VERSION, "Accept": "*/*", "Accept-Language": "zh-Hans-CN;q=1",
-        "User-Agent": DEFAULT_USER_AGENT, "Content-Type": "application/json", "X-Device-Id": device_id,
+        "X-App-Id": profile.app_id, "X-Client-Model": "iPhone", "X-Client-Language": "zh-Hans", "X-Client-Type": "2",
+        "X-Client-Version": profile.client_version, "Accept": "*/*", "Accept-Language": "zh-Hans-CN;q=1",
+        "User-Agent": profile.user_agent, "Content-Type": "application/json", "X-Device-Id": device_id,
     }
     if vehicle_id:
         headers["X-Vehicle-Id"] = vehicle_id

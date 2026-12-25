@@ -5,9 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Mapping
 
-from .models import AccountSession, VehicleDiscoveryContext, VehicleGatewaySession, VehicleRequestContext, VehicleRoute
-from .omp.enterprises import IvcsBinding, binding_for_id
-from .omp.contracts import VehicleOperation
+from .models import GatewayAccountContext, VehicleDiscoveryContext, VehicleGatewaySession, VehicleRequestContext, VehicleRoute
+from .gateway.bindings import IvcsBinding, binding_for_id
+from .gateway.contracts import VehicleOperation
 
 
 class RouteUnavailable(RuntimeError):
@@ -16,7 +16,7 @@ class RouteUnavailable(RuntimeError):
 
 @dataclass
 class RouteRegistry:
-    account: AccountSession
+    account: GatewayAccountContext
     routes: Mapping[str, VehicleRoute]
     sessions: Mapping[str, VehicleGatewaySession]
 
@@ -40,6 +40,7 @@ class RouteRegistry:
             session_id=session.session_id,
             session_generation=session.generation,
             contract=binding.contract(operation),
+            header_profile=binding.header_profile,
         )
 
     def discovery_context(self, session_id: str, operation: VehicleOperation) -> VehicleDiscoveryContext:
@@ -59,6 +60,7 @@ class RouteRegistry:
             session_id=session.session_id,
             session_generation=session.generation,
             contract=binding.contract(operation),
+            header_profile=binding.header_profile,
         )
 
     @staticmethod
