@@ -465,6 +465,18 @@ SPECS: tuple[VehicleSpec, ...] = (
         supports_location=True,
     ),
     VehicleSpec(
+        key="seres_f1ev_l",
+        enterprise_code="SERES",
+        project_code="SERES-F1EV-L",
+        sensors=SENSORS_WITHOUT_FUEL,
+        controls=frozenset({
+            VehicleControl.AIR_CONDITIONER,
+            VehicleControl.SENTRY_MODE,
+            VehicleControl.DEPARTURE_PLAN,
+        }),
+        supports_location=True,
+    ),
+    VehicleSpec(
         key="seres_f1_24_h",
         enterprise_code="SERES",
         project_code="SERES-F1-24-H",
