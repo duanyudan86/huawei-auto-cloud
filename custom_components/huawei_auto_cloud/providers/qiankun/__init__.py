@@ -1,1 +1,1 @@
-"""Qiankun provider placeholder for the second implementation phase."""
+"""Qiankun account provider for SGMW vehicle discovery."""

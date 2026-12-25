@@ -14,7 +14,7 @@ except ModuleNotFoundError:
     class ConfigEntryAuthFailed(RuntimeError):
         """Fallback used only by standalone unit tests without Home Assistant."""
 
-from .const import CONF_ASSET_KEY, DOMAIN, PLATFORMS
+from .const import CONF_ASSET_KEY, CONF_PROVIDER_ID, DOMAIN, PLATFORMS, PROVIDER_HUAWEI_OMP
 from .models import resource_manifests_from_profile_responses, vehicle_device_info
 from .resources import VehicleResourceError, cache_vehicle_resources, extract_car_image, remove_vehicle_resources, resource_cache_needs_recovery
 from .account_asset_store import AccountAssetStore, IdentityStore
@@ -26,27 +26,43 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 
+def _resource_account_key(asset_key: str, provider_id: str) -> str:
+    """Keep legacy Huawei OMP resource paths while isolating other providers."""
+    if provider_id == PROVIDER_HUAWEI_OMP:
+        return asset_key
+    return f"{provider_id}_{asset_key}"
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     from .coordinator import HuaweiAutoCloudCoordinator
 
     asset_key = entry.data.get(CONF_ASSET_KEY)
+    provider_id = str(entry.data.get(CONF_PROVIDER_ID, PROVIDER_HUAWEI_OMP))
     if not isinstance(asset_key, str) or not asset_key:
         raise ValueError("Huawei Auto Cloud entry is missing its phone-named asset key")
-    await IdentityStore(hass).async_get_or_create(asset_key, "huawei_omp")
-    store = AccountAssetStore(hass, asset_key, "huawei_omp")
+    identity = await IdentityStore(hass).async_get_or_create(asset_key, provider_id)
+    store = AccountAssetStore(hass, asset_key, provider_id)
     revision, payload = await store.async_load()
     if not payload:
         raise ConfigEntryAuthFailed("Huawei Auto Cloud account asset is missing; reauthenticate")
     try:
-        coordinator = HuaweiAutoCloudCoordinator(hass, entry, store, revision, payload)
+        coordinator = HuaweiAutoCloudCoordinator(
+            hass,
+            entry,
+            store,
+            revision,
+            payload,
+            credential_key=str(identity.get("credential_key") or "") or None,
+        )
     except (TypeError, ValueError) as error:
         raise ConfigEntryAuthFailed("Huawei Auto Cloud account asset requires reauthentication") from error
     await coordinator.async_config_entry_first_refresh()
     _register_devices(hass, entry, coordinator)
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {"coordinator": coordinator}
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    resource_key = _resource_account_key(asset_key, provider_id)
     hass.async_create_task(
-        _async_recover_vehicle_resources(hass, asset_key, store, revision, payload, coordinator)
+        _async_recover_vehicle_resources(hass, resource_key, store, revision, payload, coordinator)
     )
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     return True
@@ -67,11 +83,12 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     # AccountAssetStore deliberately keeps diagnostic fields in plain JSON and
     # does not need the identity key to remove them. Do not create a new device
     # identity merely because a user is deleting an entry after corruption.
-    await AccountAssetStore(hass, asset_key, "huawei_omp").async_remove()
+    provider_id = str(entry.data.get(CONF_PROVIDER_ID, PROVIDER_HUAWEI_OMP))
+    await AccountAssetStore(hass, asset_key, provider_id).async_remove()
     await hass.async_add_executor_job(
         remove_vehicle_resources,
         hass.config.path(".storage", DOMAIN, "resources"),
-        asset_key,
+        _resource_account_key(asset_key, provider_id),
     )
 
 

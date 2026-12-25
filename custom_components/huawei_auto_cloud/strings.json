@@ -2,30 +2,39 @@
     "config": {
         "step": {
             "user": {
-                "title": "Huawei Auto Cloud login",
-                "description": "Use a Huawei account with vehicle-service access. First setup requires an SMS verification code. The integration stores the required account session and stable device identity locally. A dedicated Home Assistant account is recommended because signing in to another client may require this integration to authenticate again.",
+                "title": "Huawei Auto Cloud",
+                "description": "Select account type and sign in. A dedicated or authorized secondary account is recommended.",
                 "data": {
-                    "phone": "Huawei account phone number",
-                    "password": "Huawei account password"
+                    "provider_id": "Account type",
+                    "phone": "Account",
+                    "password": "Password"
                 }
             },
             "sms": {
-                "title": "SMS verification",
-                "description": "Enter the SMS verification code sent to this Huawei account phone number.",
+                "title": "Verification code",
+                "description": "Enter the SMS verification code.",
                 "data": {
-                    "sms_code": "SMS verification code"
+                    "sms_code": "Verification code"
                 }
             }
         },
     "error": {
-            "cannot_connect": "Cannot connect to the Huawei vehicle service. Please try again later.",
-            "invalid_auth": "Huawei account authentication failed. Check the phone number, password, and SMS verification code.",
+            "cannot_connect": "Cannot connect to the vehicle service. Please try again later.",
+            "invalid_auth": "Authentication failed. Check the account, password, and verification code.",
       "no_vehicles": "Login succeeded, but no supported vehicles were returned for this account."
     },
     "abort": {
       "reauth_successful": "Huawei Auto Cloud authentication was updated successfully.",
       "reauth_failed": "The saved Huawei Auto Cloud account identity is unavailable. Remove and add the integration again."
     }
+    },
+    "selector": {
+        "provider_id": {
+            "options": {
+                "huawei_omp": "Huawei Account",
+                "qiankun": "Qiankun Account"
+            }
+        }
     },
     "options": {
         "step": {

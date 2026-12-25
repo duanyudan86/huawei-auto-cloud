@@ -170,7 +170,14 @@ class Vehicle:
         vehicle_id = str(source.get("vehicleIdStr") or source.get("vehicleId") or source.get("id") or "")
         profile = VehicleProfile.from_api(data)
         model = profile.model_name or _string_value(source.get("modelName"))
-        name = source.get("aliasName") or profile.model_name or source.get("vehicleName") or model or _fallback_name(vehicle_id)
+        name = (
+            source.get("aliasName")
+            or source.get("vehicleAliasName")
+            or profile.model_name
+            or source.get("vehicleName")
+            or model
+            or _fallback_name(vehicle_id)
+        )
         return cls(
             id=vehicle_id,
             name=str(name),
@@ -191,11 +198,21 @@ class Vehicle:
         }
 
 
+_MANUFACTURER_NAMES = {
+    "SERES": "赛力斯",
+    "CHERY": "奇瑞",
+    "BAIC": "北汽",
+    "JAC": "江淮",
+    "SAIC": "上汽集团",
+    "SGMW": "上汽通用五菱",
+}
+
+
 def vehicle_device_info(vehicle: Vehicle, route: VehicleRoute) -> dict[str, Any]:
     info: dict[str, Any] = {
         "identifiers": {(DOMAIN, route.route_id)},
         "name": vehicle.name,
-        "manufacturer": {"SERES": "赛力斯", "SAIC": "上汽集团"}.get(route.enterprise_code, route.enterprise_code),
+        "manufacturer": _MANUFACTURER_NAMES.get(route.enterprise_code, route.enterprise_code),
     }
     if vehicle.model:
         info["model"] = vehicle.model
