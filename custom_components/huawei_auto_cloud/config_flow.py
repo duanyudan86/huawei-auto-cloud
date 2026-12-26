@@ -25,23 +25,6 @@ from .account_asset_store import AccountAssetStore, IdentityStore, encrypt_passw
 from .gateway.client import VehicleGatewayApiError, VehicleGatewayClient
 
 _LOGGER = logging.getLogger(__name__)
-_QIANKUN_SNAPSHOT_PAYLOAD: dict[str, str] = {
-    "airConditionPlan": "",
-    "charge": "",
-    "departurePlan": "",
-    "door": "",
-    "fuel": "",
-    "hvac": "",
-    "lamp": "",
-    "location": "",
-    "seat": "",
-    "sentryPlan": "",
-    "tire": "",
-    "vehicleStatus": "",
-    "warmCoolingBox": "",
-    "welcome": "",
-    "window": "",
-}
 
 
 class _NoVehiclesError(ValueError):
@@ -211,8 +194,9 @@ class HuaweiAutoCloudConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         )
         session = result.session
         profiles = result.profile_result.profiles
-        vehicles: dict[str, dict[str, Any]] = {}
         routes: dict[str, VehicleRoute] = {}
+        runtime_vehicles: dict[str, Vehicle] = {}
+        vehicle_assets: dict[str, dict[str, Any]] = {}
         existing_route_ids = _existing_route_ids(self._existing_asset)
         for item in result.list_result.items:
             vehicle_id = str(item.get("vehicleIdStr") or item.get("vehicleId") or "")
@@ -222,8 +206,10 @@ class HuaweiAutoCloudConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             vehicle = Vehicle.from_api(merged)
             if not vehicle.id:
                 continue
+            spec = vehicle_spec_for(vehicle)
+            spec_id = spec.key if spec is not None else DISCOVERED_VEHICLE_SPEC_ID
             route_id = existing_route_ids.get(
-                (vehicle.id, session.binding_id, session.enterprise_code, DISCOVERED_VEHICLE_SPEC_ID),
+                (vehicle.id, session.binding_id, session.enterprise_code, spec_id),
                 str(uuid.uuid4()),
             )
             route = VehicleRoute(
@@ -232,26 +218,24 @@ class HuaweiAutoCloudConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 session.binding_id,
                 session.session_id,
                 session.enterprise_code,
-                DISCOVERED_VEHICLE_SPEC_ID,
+                spec_id,
             )
             routes[route_id] = route
-            vehicles[route_id] = {"route": asdict(route), "normalized": vehicle.as_storage()}
+            runtime_vehicles[route_id] = vehicle
         if not routes:
             raise _NoVehiclesError("no vehicles were found")
         sessions = {session.session_id: session}
         route_registry = RouteRegistry(result.state, routes, sessions)
-        initial_snapshots: dict[str, Any] = {}
-        for route_id in routes:
-            try:
-                snapshot = self._provider.gateway_client.request(
-                    route_registry.request_context(route_id, VehicleOperation.DYNAMIC_INFOS),
-                    payload=dict(_QIANKUN_SNAPSHOT_PAYLOAD),
-                )
-            except Exception:
-                _LOGGER.debug("Qiankun initial read-only dynamic snapshot skipped", exc_info=True)
-                continue
-            if isinstance(snapshot, dict) and snapshot:
-                initial_snapshots[route_id] = snapshot
+        firmware_responses = _attach_firmware_versions(
+            self._provider.gateway_client, route_registry, routes, runtime_vehicles
+        )
+        for route_id, vehicle in runtime_vehicles.items():
+            vehicle_assets[route_id] = {
+                "route": asdict(routes[route_id]),
+                "normalized": vehicle.as_storage(),
+            }
+            if route_id in firmware_responses:
+                vehicle_assets[route_id]["firmware_response"] = firmware_responses[route_id]
         payload: dict[str, Any] = {
             "account": {
                 "phone": str(self._phone),
@@ -263,9 +247,16 @@ class HuaweiAutoCloudConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 "vehicle_management_query_responses": {session.session_id: result.profile_result.management_query_responses},
                 "sessions": {session.session_id: asdict(session)},
             },
-            "vehicles": vehicles,
+            "vehicles": vehicle_assets,
             "resources": {},
-            "runtime": {"last_data": initial_snapshots, "route_errors": {}, "firmware_next_check_at": {}},
+            "runtime": {
+                "last_data": {},
+                "route_errors": {},
+                "firmware_next_check_at": {
+                    route_id: time.time() + FIRMWARE_REFRESH_SECONDS
+                    for route_id in firmware_responses
+                },
+            },
         }
         self._provider.write_asset_state(
             payload,

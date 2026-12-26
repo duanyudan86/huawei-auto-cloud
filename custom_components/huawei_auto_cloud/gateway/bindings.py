@@ -118,22 +118,35 @@ _NORMAL_IVCS_OPERATIONS = frozenset(
 def _binding(
     binding_id: str,
     enterprise_code: str,
-    omp_enterprise_code: str,
+    omp_enterprise_code: str | None,
     gateway_origin: str,
     allowed_spec_ids: frozenset[str],
     discovery_plan: DiscoveryPlan,
     evidence: str,
     enabled_operations: frozenset[VehicleOperation] = _NORMAL_IVCS_OPERATIONS,
-) -> HuaweiOmpBinding:
+    *,
+    header_profile: HeaderProfile = HUAWEI_IVCS_HEADER_PROFILE,
+) -> IvcsBinding:
     contracts = _common_ivcs_contracts(binding_id, evidence)
+    selected_contracts = {operation: contracts[operation] for operation in enabled_operations}
+    if omp_enterprise_code is None:
+        return IvcsBinding(
+            binding_id=binding_id,
+            enterprise_code=enterprise_code,
+            gateway_origin=gateway_origin,
+            contracts=selected_contracts,
+            allowed_spec_ids=allowed_spec_ids,
+            discovery_plan=discovery_plan,
+            header_profile=header_profile,
+        )
     return HuaweiOmpBinding(
         binding_id=binding_id,
         enterprise_code=enterprise_code,
         gateway_origin=gateway_origin,
-        contracts={operation: contracts[operation] for operation in enabled_operations},
+        contracts=selected_contracts,
         allowed_spec_ids=allowed_spec_ids,
         discovery_plan=discovery_plan,
-        header_profile=HUAWEI_IVCS_HEADER_PROFILE,
+        header_profile=header_profile,
         omp_enterprise_code=omp_enterprise_code,
     )
 
@@ -165,21 +178,10 @@ SAIC_BINDING = _binding(
     frozenset({"saic_h5"}), _VCAM_DISCOVERY, "2026-08-saic-runtime",
     enabled_operations=_NORMAL_IVCS_OPERATIONS | {VehicleOperation.ENERGY_REPORT, VehicleOperation.FIRMWARE},
 )
-
-SGMW_BINDING = IvcsBinding(
-    binding_id="sgmw_ivcs",
-    enterprise_code="SGMW",
-    gateway_origin="https://api-app.sgmw.icvcs.com",
-    contracts={
-        operation: _common_ivcs_contracts("sgmw_ivcs", "2026-08-qiankun-sgmw")[operation]
-        for operation in (
-            VehicleOperation.VEHICLE_LIST,
-            VehicleOperation.VEHICLE_PROFILE,
-            VehicleOperation.DYNAMIC_INFOS,
-        )
-    },
-    allowed_spec_ids=frozenset({"discovered"}),
-    discovery_plan=_VCAM_DISCOVERY,
+SGMW_BINDING = _binding(
+    "sgmw_ivcs", "SGMW", None, "https://api-app.sgmw.icvcs.com",
+    frozenset({"sgmw_f710s"}), _VCAM_DISCOVERY, "2026-08-qiankun-sgmw",
+    enabled_operations=_NORMAL_IVCS_OPERATIONS | {VehicleOperation.ENERGY_REPORT, VehicleOperation.LOCATION, VehicleOperation.FIRMWARE},
     header_profile=QIANKUN_IVCS_HEADER_PROFILE,
 )
 

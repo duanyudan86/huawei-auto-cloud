@@ -118,6 +118,17 @@ def _reject_sentinel(value: Any) -> Any:
     return value
 
 
+def _first_valid_value(*paths: tuple[str, ...]) -> Callable[[dict[str, Any]], Any]:
+    def _getter(data: dict[str, Any]) -> Any:
+        for path in paths:
+            value = _reject_sentinel(value_at_path(data, path))
+            if value is not None:
+                return value
+        return None
+
+    return _getter
+
+
 def _positive_number(value: Any) -> float | int | None:
     if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
         return value
@@ -238,12 +249,22 @@ SERES_COMMON_SENSORS: tuple[SensorSpec, ...] = (
     SensorSpec(
         key="electric_wltc_remaining_mileage", path=("charge", "vcuWltcRemainingMileage"), translation_key="electric_wltc_remaining_mileage",
         device_class="distance", native_unit_of_measurement="km", state_class="measurement",
-        converter=_reject_sentinel, sticky=True,
+        value_getter=_first_valid_value(
+            ("charge", "vcuWltcRemainingMileage"),
+            ("charge", "vcuCltcRemainingMileage"),
+            ("charge", "vcuNedcRemainingMileage"),
+        ),
+        sticky=True,
     ),
     SensorSpec(
         key="wltc_remaining_mileage", path=("vehicleStatus", "wltcRemainingMileage"), translation_key="wltc_remaining_mileage",
         device_class="distance", native_unit_of_measurement="km", state_class="measurement",
-        converter=_reject_sentinel, sticky=True,
+        value_getter=_first_valid_value(
+            ("vehicleStatus", "wltcRemainingMileage"),
+            ("vehicleStatus", "cltcRemainingMileage"),
+            ("vehicleStatus", "nedcRemainingMileage"),
+        ),
+        sticky=True,
     ),
     SensorSpec(
         key="total_mileage", path=("vehicleStatus", "totalMileage"), translation_key="total_mileage",
@@ -253,7 +274,12 @@ SERES_COMMON_SENSORS: tuple[SensorSpec, ...] = (
     SensorSpec(
         key="fuel_wltc_remaining_mileage", path=("fuel", "fuelWltcRemainingMileage"), translation_key="fuel_wltc_remaining_mileage",
         device_class="distance", native_unit_of_measurement="km", state_class="measurement",
-        converter=_reject_sentinel, sticky=True,
+        value_getter=_first_valid_value(
+            ("fuel", "fuelWltcRemainingMileage"),
+            ("fuel", "fuelCltcRemainingMileage"),
+            ("fuel", "fuelNedcRemainingMileage"),
+        ),
+        sticky=True,
     ),
     SensorSpec(
         key="fuel_remaining", path=("fuel", "leftPercent"), translation_key="fuel_remaining",
@@ -271,7 +297,13 @@ SERES_COMMON_SENSORS: tuple[SensorSpec, ...] = (
     SensorSpec(
         key="sum_remaining_mileage", path=("vehicleStatus", "sumRemainingMileage"), translation_key="sum_remaining_mileage",
         device_class="distance", native_unit_of_measurement="km", state_class="measurement",
-        converter=_reject_sentinel, sticky=True,
+        value_getter=_first_valid_value(
+            ("vehicleStatus", "sumRemainingMileage"),
+            ("vehicleStatus", "wltcRemainingMileage"),
+            ("vehicleStatus", "cltcRemainingMileage"),
+            ("vehicleStatus", "nedcRemainingMileage"),
+        ),
+        sticky=True,
     ),
     SensorSpec(
         key="last_updated_at", path=("vehicleStatus", "lastUpdatedAt"), translation_key="last_updated_at",
@@ -596,6 +628,13 @@ SPECS: tuple[VehicleSpec, ...] = (
             VehicleControl.SENTRY_MODE,
             VehicleControl.DEPARTURE_PLAN,
         }),
+        supports_location=True,
+    ),
+    VehicleSpec(
+        key="sgmw_f710s",
+        enterprise_code="SGMW",
+        project_code="F710S",
+        sensors=SERES_COMMON_SENSORS,
         supports_location=True,
     ),
 )
